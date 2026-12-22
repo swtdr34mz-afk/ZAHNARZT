@@ -12,7 +12,7 @@ static int switching(int program)
     for (int k = 0; k < 420; k++) {
         const int part = k % 60; const bool off = part >= 30, gap = late == 0 && k >= 240;
         for (int i = 0; i < 512; i++, t += 6.283185307179586 / 48000) for (int c = 0; c < 2; c++) { double x = 0; for (double f : {130.81, 164.81, 196.0, 246.94}) for (int o = 1; o < 7; o++) x += std::sin(f * o * (c ? 1.001 : 0.999) * t + f * c * o) / o / o; b.setSample(c, i, (float)(0.09 * x * juce::jmin(1.0, t * 2))); }
-        if (!gap && part == 0 && (k / 60) % 2 == 1) p.reset();        /* (as many hosts do when an effect is switched on) */
+        if (!gap && part == 0 && k > 0 && late == 0) { if ((k / 60) % 2 == 1) p.reset(); else p.prepareToPlay(48000, 512); }        /* (as many hosts do when an effect is switched on) */
         if (gap && off) { if (part == 30) juce::Thread::sleep(260); }        /* (the input goes past it) */
         else if (off && !gap) p.processBlockBypassed(b, m);
         else p.processBlock(b, m);

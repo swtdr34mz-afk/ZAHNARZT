@@ -66,7 +66,7 @@ private:
     juce::Array<int> keys;                  /* the MIDI keys held, the newest last */
     fx::Clock clock;
     fx::Turn thru, wake;                    /* thru 0: the effect, 1: the delayed input (20 ms between them) */
-    bool wakeDry = false;
+    bool wakeDry = false, wasBypassed = false;
     double lastRun = 0;                     /* when audio last came by: some hosts simply stop calling what is switched off */
     int program = 0, maxBlock = 512, hit = -1;
     std::atomic<bool> wantReset{false};

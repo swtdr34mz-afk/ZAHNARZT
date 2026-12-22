@@ -159,14 +159,16 @@ void FxProcessor::run(juce::AudioBuffer<float> &b, bool bypassed)
             if (auto v = pos->getPpqPosition()) { ppq = *v; playing = pos->getIsPlaying(); }
         }
     clock.begin(host, playing, ppq, total, getSampleRate());
-    /* a fresh start in the middle of a sound - the host asked for one (many do when an effect is switched on), or it did not
-     * call for a while: nothing old comes out, the effect fades in over the input, and what it records begins softly */
+    /* a fresh start in the middle of a sound - the host asked for one or prepared it anew (many do when an effect is switched
+     * on), or it did not call for a while: nothing old comes out, the effect fades in over the input, and what it records begins softly */
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    const bool asked = wantReset.exchange(false), gap = lastRun > 0 && !isNonRealtime() && nowMs - lastRun > 150.0 + 4000.0 * total / getSampleRate();
+    const bool asked = wantReset.exchange(false), gap = lastRun <= 0 || (!isNonRealtime() && nowMs - lastRun > 150.0 + 4000.0 * total / getSampleRate());
     if (asked || gap) {
-        engine->reset(); if (gap) for (auto &d : dry) d.reset();
-        if (b.getMagnitude(0, juce::jmin(32, total)) > 3.0e-4f) { thru.t = 1; wake.t = 0; wakeDry = gap && engine->latency() > 0; }
+        /* (the delayed input goes on only if it was kept running: bypassed, but called) */
+        const bool old = gap || !wasBypassed; engine->reset(); if (old) for (auto &d : dry) d.reset();
+        if (b.getMagnitude(0, juce::jmin(32, total)) > 3.0e-4f) { thru.t = 1; wake.t = 0; wakeDry = old && engine->latency() > 0; }
     }
+    wasBypassed = bypassed;
     lastRun = nowMs;
     const bool monoIn = getTotalNumInputChannels() < 2;
     for (int at = 0; at < total;) {
