@@ -151,7 +151,6 @@ void FxProcessor::run(juce::AudioBuffer<float> &b, bool bypassed)
     juce::ScopedNoDenormals nd;
     const int total = b.getNumSamples(), chans = b.getNumChannels();
     if (total == 0 || chans == 0 || spare.getNumSamples() == 0) return;
-    if (wantReset.exchange(false)) { engine->reset(); for (auto &d : dry) d.reset(); }
     for (size_t i = 0; i < raw.size(); i++) now[i] = raw[i]->load();
     bool playing = false; double ppq = 0;
     if (auto *ph = getPlayHead())
@@ -160,12 +159,13 @@ void FxProcessor::run(juce::AudioBuffer<float> &b, bool bypassed)
             if (auto v = pos->getPpqPosition()) { ppq = *v; playing = pos->getIsPlaying(); }
         }
     clock.begin(host, playing, ppq, total, getSampleRate());
-    /* switched off by not being called for a while, and now back in the middle of a sound: nothing old comes out, and the
-     * effect fades in over the input */
+    /* a fresh start in the middle of a sound - the host asked for one (many do when an effect is switched on), or it did not
+     * call for a while: nothing old comes out, the effect fades in over the input, and what it records begins softly */
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    if (lastRun > 0 && !isNonRealtime() && nowMs - lastRun > 150.0 + 4000.0 * total / getSampleRate()) {
-        engine->reset(); for (auto &d : dry) d.reset();
-        if (b.getMagnitude(0, juce::jmin(32, total)) > 3.0e-4f) { thru.t = 1; if (engine->latency() > 0) wake.t = 0; }
+    const bool asked = wantReset.exchange(false), gap = lastRun > 0 && !isNonRealtime() && nowMs - lastRun > 150.0 + 4000.0 * total / getSampleRate();
+    if (asked || gap) {
+        engine->reset(); if (gap) for (auto &d : dry) d.reset();
+        if (b.getMagnitude(0, juce::jmin(32, total)) > 3.0e-4f) { thru.t = 1; wake.t = 0; wakeDry = gap && engine->latency() > 0; }
     }
     lastRun = nowMs;
     const bool monoIn = getTotalNumInputChannels() < 2;
@@ -173,9 +173,11 @@ void FxProcessor::run(juce::AudioBuffer<float> &b, bool bypassed)
         const int n = juce::jmin(maxBlock, total - at);
         float *L = b.getWritePointer(0, at), *R = chans > 1 ? b.getWritePointer(1, at) : spare.getWritePointer(2);
         if (monoIn) std::copy(L, L + n, R);
-        if (wake.t < 1) for (int i = 0; i < n; i++) { const float w = wake(true); L[i] *= w; R[i] *= w; }
         float *dl = spare.getWritePointer(0), *dr = spare.getWritePointer(1);
-        for (int i = 0; i < n; i++) { dl[i] = dry[0](L[i]); dr[i] = dry[1](R[i]); }
+        for (int i = 0; i < n; i++) {
+            const float w = wake.t < 1 ? wake(true) : 1.0f, d = wakeDry ? w : 1.0f;
+            dl[i] = dry[0](L[i] * d); dr[i] = dry[1](R[i] * d); L[i] *= w; R[i] *= w;
+        }
         guard.inBlock(L, R, n);
         host.hitAt = hit >= at && hit < at + n ? hit - at : -1;
         engine->process(L, R, n, now.data(), host);
