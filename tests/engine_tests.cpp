@@ -1,0 +1,84 @@
+#include "fxtest.h"
+#include <chrono>
+int fails = 0;
+Take drums(double sr, double sec)
+{
+    Take t; const size_t n = (size_t)(sr * sec); t.L.resize(n); t.R.resize(n);
+    std::mt19937 g(3); std::uniform_real_distribution<float> u(-1, 1); float lp = 0;
+    for (size_t i = 0; i < n; i++) {
+        const double s = (double)i / sr, b = std::fmod(s, 0.5), sn = std::fmod(s + 0.5, 1.0), h = std::fmod(s, 0.125);
+        const float k = (float)(std::sin(6.2831853 * (50 * b + 6 * (1 - std::exp(-b * 30)))) * std::exp(-b * 9)) * 0.45f;
+        const float w = u(g); lp += 0.3f * (w - lp);
+        const float sd = lp * (float)std::exp(-sn * 22) * 0.5f, hh = (w - lp) * (float)std::exp(-h * 70) * 0.07f;
+        t.L[i] = k + sd + hh; t.R[i] = k + sd * 0.95f + hh * 0.8f;
+    }
+    return t;
+}
+Take sine(double sr, double sec, double hz, double dB)
+{
+    Take t; const size_t n = (size_t)(sr * sec); t.L.resize(n);
+    for (size_t i = 0; i < n; i++) t.L[i] = (float)(std::pow(10.0, dB / 20) * std::sin(6.283185307179586 * hz * (double)i / sr));
+    t.R = t.L; return t;
+}
+std::vector<float> values(int preset) { std::vector<float> v(fxSpec().params.size()); fx::presetValues(fxSpec(), preset, v.data()); return v; }
+Take run(const std::vector<float> &p, Take t, double sr, int block, fx::Engine *keep, double bpm)
+{
+    std::unique_ptr<fx::Engine> own; if (!keep) { own = fxMakeEngine(); own->prepare(sr, block); keep = own.get(); }
+    fx::Host h; h.bpm = bpm; h.playing = true;
+    for (size_t at = 0; at < t.L.size(); at += (size_t)block) {
+        const int n = (int)std::min((size_t)block, t.L.size() - at);
+        h.ppq = (double)at / sr * bpm / 60;
+        keep->process(t.L.data() + at, t.R.data() + at, n, p.data(), h);
+    }
+    return t;
+}
+double rms(const Buf &b, size_t from, size_t to) { if (!to) to = b.size(); double s = 0; for (size_t i = from; i < to; i++) s += (double)b[i] * b[i]; return 10 * std::log10(s / (double)(to - from) + 1e-20); }
+double toneDb(const Buf &b, double hz, double sr, size_t from)
+{
+    double re = 0, im = 0, ws = 0; const double N = (double)(b.size() - from);
+    for (size_t i = from; i < b.size(); i++) { const double k = (double)(i - from), w = 0.5 - 0.5 * std::cos(6.283185307179586 * k / N), a = 6.283185307179586 * hz * (double)i / sr; re += w * b[i] * std::cos(a); im += w * b[i] * std::sin(a); ws += w; }
+    return 20 * std::log10(2 * std::sqrt(re * re + im * im) / ws + 1e-12);
+}
+static bool finite(const Take &t, float top) { for (size_t i = 0; i < t.L.size(); i++) if (!(std::fabs(t.L[i]) < top) || !(std::fabs(t.R[i]) < top)) return false; return true; }
+int main()
+{
+    const auto &s = fxSpec(); const int np = (int)s.params.size();
+    std::printf("%s: %d parameters, %d programs\n", s.file, np, (int)s.presets.size());
+    for (auto &p : s.params) CHECK(p.def >= p.min && p.def <= p.max && p.max > p.min, "default of %s outside its range", p.id);
+    for (auto &pr : s.presets) for (auto &v : pr.v) CHECK(v.value >= s.params[(size_t)v.param].min && v.value <= s.params[(size_t)v.param].max, "%s: %s outside its range", pr.name, s.params[(size_t)v.param].id);
+    /* every program at every rate and odd block sizes; the block size must not change the sound */
+    for (int pr = 0; pr < (int)s.presets.size(); pr++)
+        for (double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            auto in = drums(sr, 1.0), a = run(values(pr), in, sr, 512), b = run(values(pr), in, sr, 64);
+            CHECK(finite(a, 8) && finite(b, 8), "%s at %.0f Hz: not finite or far too loud", s.presets[(size_t)pr].name, sr);
+            double d = 0; for (size_t i = 0; i < a.L.size(); i++) d = std::max(d, (double)std::fabs(a.L[i] - b.L[i]));
+            CHECK(d < 0.05, "%s at %.0f Hz: another sound with another buffer size (%.3f)", s.presets[(size_t)pr].name, sr, d);
+        }
+    for (int pr = 0; pr < (int)s.presets.size(); pr++) {
+        auto in = drums(48000, 4), o = run(values(pr), in, 48000);
+        std::printf("  %-20s level %+.1f dB\n", s.presets[(size_t)pr].name, rms(o.L, 48000) - rms(in.L, 48000));
+    }
+    /* every parameter thrown about while it plays: finite, no DC, silence afterwards */
+    { std::mt19937 g(1); std::uniform_real_distribution<float> u(0, 1); auto e = fxMakeEngine(); e->prepare(48000, 128); fx::Host h; h.playing = true;
+      auto t = drums(48000, 8); auto v = values();
+      for (size_t at = 0, k = 0; at + 128 <= t.L.size(); at += 128, k++) {
+          if (k % 5 == 0) { auto i = (size_t)(u(g) * (float)np * 0.999f); const float r = u(g); v[i] = r < 0.15f ? s.params[i].min : r > 0.85f ? s.params[i].max : s.params[i].min + (s.params[i].max - s.params[i].min) * u(g); }
+          h.ppq = (double)at / 24000.0; e->process(t.L.data() + at, t.R.data() + at, 128, v.data(), h); }
+      CHECK(finite(t, 60), "parameters thrown about: not finite");
+      auto q = values(); Take z; z.L.assign(48000 * 6, 0); z.R = z.L; z = run(q, z, 48000, 128, e.get());
+      CHECK(rms(z.L, 48000 * 5) < -90 || std::string(s.slug) == "bandsalat", "still sounding five seconds after the input stopped (%.0f dB)", rms(z.L, 48000 * 5)); }
+    /* MIX at zero: the input, delayed by the latency, bit for bit within rounding */
+    for (int i = 0; i < np; i++) if (std::string(s.params[(size_t)i].id) == "mix") {
+        auto v = values(); v[(size_t)i] = 0; auto e = fxMakeEngine(); e->prepare(48000, 256); auto in = drums(48000, 1), o = run(v, in, 48000, 256, e.get());
+        const size_t d = (size_t)e->latency(); double w = 0; for (size_t k = d; k < in.L.size(); k++) w = std::max(w, (double)std::fabs(o.L[k] - in.L[k - d]));
+        CHECK(w < 1e-5, "MIX 0 %% is not the dry signal (%.6f)", w); }
+    /* the guard */
+    { fx::Guard g; g.prepare(48000); Buf a(512, 0.0f), b(512, 0.0f); a[5] = NAN; g.inBlock(b.data(), b.data(), 512); CHECK(!g.outBlock(a.data(), b.data(), 512) && a[5] == 0, "guard lets NaN through");
+      Buf c(512, 3.0f), d(512, 3.0f), q(512, 0.1f); fx::Guard h; h.prepare(48000); h.inBlock(q.data(), q.data(), 512); h.outBlock(c.data(), d.data(), 512); CHECK(c[100] <= 0.967f, "guard: no ceiling");
+      Buf e(512, 1.8f), f(512, 1.8f); fx::Guard k; k.prepare(48000); k.inBlock(e.data(), f.data(), 512); k.outBlock(e.data(), f.data(), 512); CHECK(std::fabs(e[100] - 1.8f) < 1e-4f, "guard clips a hot mix that only passes through"); }
+    { auto in = drums(48000, 20); auto e = fxMakeEngine(); e->prepare(48000, 256); auto t0 = std::chrono::steady_clock::now(); run(values(), in, 48000, 256, e.get());
+      std::printf("  cpu %.2f %% of one core\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / 20 * 100); }
+    pluginTests();
+    std::printf(fails ? "%d FAILED\n" : "all good\n", fails);
+    return fails ? 1 : 0;
+}

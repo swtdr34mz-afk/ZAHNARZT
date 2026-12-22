@@ -1,0 +1,16 @@
+/* the checks every effect of the collection has to pass (no JUCE); a plugin's own checks come in tests/plugin_tests.cpp */
+#pragma once
+#include "FxCore.h"
+#include <random>
+#include <string>
+extern int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; std::printf("FAIL  " __VA_ARGS__); std::printf("\n"); } } while (0)
+using Buf = std::vector<float>;
+struct Take { Buf L, R; };
+Take drums(double sr, double sec);                 /* kick, snare, hats, 120 bpm, peaks near -6 dBFS */
+Take sine(double sr, double sec, double hz, double dB);
+Take run(const std::vector<float> &p, Take t, double sr, int block = 256, fx::Engine *keep = nullptr, double bpm = 120);
+std::vector<float> values(int preset = 0);
+double rms(const Buf &b, size_t from = 0, size_t to = 0);
+double toneDb(const Buf &b, double hz, double sr, size_t from);   /* the level of one frequency */
+void pluginTests();
