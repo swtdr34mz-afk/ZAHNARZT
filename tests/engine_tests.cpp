@@ -20,15 +20,26 @@ Take sine(double sr, double sec, double hz, double dB)
     for (size_t i = 0; i < n; i++) t.L[i] = (float)(std::pow(10.0, dB / 20) * std::sin(6.283185307179586 * hz * (double)i / sr));
     t.R = t.L; return t;
 }
+Take pad(double sr, double sec, float wide)
+{
+    Take t; const size_t n = (size_t)(sr * sec); t.L.resize(n); t.R.resize(n); const double f[] = {130.81, 164.81, 196.0, 246.94, 293.66};
+    for (size_t i = 0; i < n; i++) {
+        double a = 0, b = 0; const double s = (double)i / sr * 6.283185307179586;
+        for (double q : f) for (int h = 1; h < 9; h++) { a += std::sin(q * h * 1.0013 * s + h * q) / h / h; b += std::sin(q * h * 0.9987 * s + h * 2.1 * q) / h / h; }
+        const double m = 0.5 * (a + b), d = 0.5 * (a - b) * wide; t.L[i] = (float)(0.06 * (m + d)); t.R[i] = (float)(0.06 * (m - d));
+    }
+    return t;
+}
 std::vector<float> values(int preset) { std::vector<float> v(fxSpec().params.size()); fx::presetValues(fxSpec(), preset, v.data()); return v; }
-Take run(const std::vector<float> &p, Take t, double sr, int block, fx::Engine *keep, double bpm)
+Take run(const std::vector<float> &p, Take t, double sr, int block, fx::Engine *keep, double bpm, double jitter)
 {
     std::unique_ptr<fx::Engine> own; if (!keep) { own = fxMakeEngine(); own->prepare(sr, block); keep = own.get(); }
-    fx::Host h; h.bpm = bpm; h.playing = true;
+    fx::Host h; h.bpm = bpm; h.playing = true; fx::Clock clock; std::mt19937 g(9); std::uniform_real_distribution<double> u(-jitter, jitter);
     for (size_t at = 0; at < t.L.size(); at += (size_t)block) {
         const int n = (int)std::min((size_t)block, t.L.size() - at);
-        h.ppq = (double)at / sr * bpm / 60;
+        clock.begin(h, true, (double)at / sr * bpm / 60 + (jitter > 0 ? u(g) : 0), n, sr);
         keep->process(t.L.data() + at, t.R.data() + at, n, p.data(), h);
+        h.ppq += n * h.beats(sr);
     }
     return t;
 }
@@ -72,6 +83,12 @@ int main()
         auto v = values(); v[(size_t)i] = 0; auto e = fxMakeEngine(); e->prepare(48000, 256); auto in = drums(48000, 1), o = run(v, in, 48000, 256, e.get());
         const size_t d = (size_t)e->latency(); double w = 0; for (size_t k = d; k < in.L.size(); k++) w = std::max(w, (double)std::fabs(o.L[k] - in.L[k - d]));
         CHECK(w < 1e-5, "MIX 0 %% is not the dry signal (%.6f)", w); }
+    /* the clock: a jittery or a frozen host makes no steps, a jump is a jump */
+    { fx::Clock c; fx::Host h; std::mt19937 g(2); std::uniform_real_distribution<double> u(-0.012, 0.012); double worst = 0, off = 0, last = 0;
+      for (int k = 0; k < 2000; k++) { const double real = k * 256 / 24000.0; c.begin(h, true, real + u(g), 256, 48000); if (k > 100) { worst = std::max(worst, std::fabs(h.ppq - last)); off = std::max(off, std::fabs(h.ppq - real)); } h.ppq += 256 * h.beats(48000); last = h.ppq; }
+      CHECK(worst < 1e-9 && off < 0.012, "clock: steps of %.5f, %.4f off", worst, off);
+      const double at = h.ppq; for (int k = 0; k < 50; k++) { c.begin(h, true, 5.0, 256, 48000); h.ppq += 256 * h.beats(48000); } (void)at; CHECK(std::fabs(h.ppq - 5.0 - 50 * 256 / 24000.0) < 1e-6, "clock: a frozen host stops the time");
+      c.begin(h, true, 64.0, 256, 48000); CHECK(h.ppq == 64.0, "clock: does not jump along"); }
     /* the guard */
     { fx::Guard g; g.prepare(48000); Buf a(512, 0.0f), b(512, 0.0f); a[5] = NAN; g.inBlock(b.data(), b.data(), 512); CHECK(!g.outBlock(a.data(), b.data(), 512) && a[5] == 0, "guard lets NaN through");
       Buf c(512, 3.0f), d(512, 3.0f), q(512, 0.1f); fx::Guard h; h.prepare(48000); h.inBlock(q.data(), q.data(), 512); h.outBlock(c.data(), d.data(), 512); CHECK(c[100] <= 0.967f, "guard: no ceiling");

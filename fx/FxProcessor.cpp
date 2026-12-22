@@ -125,8 +125,8 @@ void FxProcessor::prepareToPlay(double sr, int block)
     guard.prepare(sr);
     for (auto &d : dry) d.prepare(engine->latency());
     spare.setSize(4, maxBlock);
-    fade = 1.0f - (float)std::exp(-1.0 / (0.005 * sr));
-    host = {};
+    thru.prepare(sr, 20); wake.prepare(sr, 5); thru.t = 0; wake.t = 1; lastRun = 0;
+    host = {}; clock.reset();
     keys.clearQuick();
     keys.ensureStorageAllocated(40);
 }
@@ -153,35 +153,36 @@ void FxProcessor::run(juce::AudioBuffer<float> &b, bool bypassed)
     if (total == 0 || chans == 0 || spare.getNumSamples() == 0) return;
     if (wantReset.exchange(false)) { engine->reset(); for (auto &d : dry) d.reset(); }
     for (size_t i = 0; i < raw.size(); i++) now[i] = raw[i]->load();
-    const bool wasPlaying = host.playing;
-    host.playing = false;
+    bool playing = false; double ppq = 0;
     if (auto *ph = getPlayHead())
         if (auto pos = ph->getPosition()) {
             if (auto v = pos->getBpm()) if (*v > 1.0) host.bpm = *v;
-            host.playing = pos->getIsPlaying();
-            if (host.playing) { if (auto v = pos->getPpqPosition()) host.ppq = *v; }
+            if (auto v = pos->getPpqPosition()) { ppq = *v; playing = pos->getIsPlaying(); }
         }
-    juce::ignoreUnused(wasPlaying);
+    clock.begin(host, playing, ppq, total, getSampleRate());
+    /* switched off by not being called for a while, and now back in the middle of a sound: nothing old comes out, and the
+     * effect fades in over the input */
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    if (lastRun > 0 && !isNonRealtime() && nowMs - lastRun > 150.0 + 4000.0 * total / getSampleRate()) {
+        engine->reset(); for (auto &d : dry) d.reset();
+        if (b.getMagnitude(0, juce::jmin(32, total)) > 3.0e-4f) { thru.t = 1; if (engine->latency() > 0) wake.t = 0; }
+    }
+    lastRun = nowMs;
     const bool monoIn = getTotalNumInputChannels() < 2;
     for (int at = 0; at < total;) {
         const int n = juce::jmin(maxBlock, total - at);
         float *L = b.getWritePointer(0, at), *R = chans > 1 ? b.getWritePointer(1, at) : spare.getWritePointer(2);
         if (monoIn) std::copy(L, L + n, R);
+        if (wake.t < 1) for (int i = 0; i < n; i++) { const float w = wake(true); L[i] *= w; R[i] *= w; }
         float *dl = spare.getWritePointer(0), *dr = spare.getWritePointer(1);
         for (int i = 0; i < n; i++) { dl[i] = dry[0](L[i]); dr[i] = dry[1](R[i]); }
         guard.inBlock(L, R, n);
         host.hitAt = hit >= at && hit < at + n ? hit - at : -1;
         engine->process(L, R, n, now.data(), host);
         if (!guard.outBlock(L, R, n, engine->top())) engine->reset();
-        if (bypassed || thru > 1.0e-4f)
-            for (int i = 0; i < n; i++) {
-                thru += fade * ((bypassed ? 1.0f : 0.0f) - thru);
-                if (bypassed && thru > 0.9999f) thru = 1.0f;
-                L[i] += thru * (dl[i] - L[i]);
-                R[i] += thru * (dr[i] - R[i]);
-            }
-        else thru = 0;
-        host.ppq += n * host.bpm / (60.0 * getSampleRate());   /* (free running when the host stands still) */
+        if (bypassed || thru.t > 0)
+            for (int i = 0; i < n; i++) { const float w = thru(bypassed); L[i] += w * (dl[i] - L[i]); R[i] += w * (dr[i] - R[i]); }
+        host.ppq += n * host.beats(getSampleRate());   /* (free running when the host stands still) */
         at += n;
     }
     for (int c = 2; c < chans; c++) b.clear(c, 0, total);

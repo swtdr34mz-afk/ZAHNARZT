@@ -73,8 +73,31 @@ inline void presetValues(const Spec &s, int preset, float *out)
 }
 
 /* -------------------------------------------------------------------------------- the engine --- */
-struct Host { double bpm = 120.0, ppq = 0.0; bool playing = false; int note = -1; int hitAt = -1; };
+struct Host {
+    double bpm = 120.0, ppq = 0.0; bool playing = false; int note = -1; int hitAt = -1;
+    double pull = 1.0;                                  /* the clock leans towards the host's this block (Clock) */
+    double beats(double sr) const { return bpm * pull / (60.0 * sr); }      /* per sample: ppq + i * beats(sr) has no steps */
+};
 /* note: the last MIDI key still held; hitAt: the sample of this block where a key was struck, -1: none */
+
+/* the song's position without jitter. Hosts report it once per block, some rounded, some late, some not moving at all:
+ * small differences are leant into, only a real jump (a loop, a click in the timeline) is a jump */
+class Clock
+{
+public:
+    void reset() { rolling = false; }
+    void begin(Host &h, bool playing, double ppq, int n, double sr)     /* before a block of n samples; ppq: what the host says */
+    {
+        h.playing = playing; h.pull = 1.0;
+        if (!playing) { rolling = false; return; }                      /* standing still: it runs on by itself */
+        if (rolling && ppq == said) return;                             /* (says it plays, but does not move: the same) */
+        const double err = ppq - h.ppq, near = 0.02 * h.bpm / 60.0; said = ppq;
+        if (!rolling || std::fabs(err) > near) { h.ppq = ppq; rolling = true; return; }
+        h.pull = 1.0 + std::max(-0.04, std::min(0.04, 0.12 * err / (n * h.bpm / (60.0 * sr))));
+    }
+private:
+    bool rolling = false; double said = 0;
+};
 
 class Engine
 {
@@ -201,6 +224,13 @@ private:
     }
     static void up(const Half &h, std::vector<float> &z, int &p, float x, float *o) { push(z, p, 2 * x); o[0] = fir(h, z, p); push(z, p, 0); o[1] = fir(h, z, p); }
     static float down(const Half &h, std::vector<float> &z, int &p, float a, float b) { push(z, p, a); const float y = fir(h, z, p); push(z, p, b); return y; }
+};
+
+/* a slow, even way between two states: 0 .. 1 in the given time, rounded at both ends */
+struct Turn {
+    float t = 0, d = 0.001f;
+    void prepare(double sr, float ms) { d = (float)(1.0 / std::max(1.0, 0.001 * ms * sr)); }
+    float operator()(bool up) { t = clamp(t + (up ? d : -d), 0, 1); return t * t * (3 - 2 * t); }
 };
 
 struct Delay {                          /* whole samples: the dry signal beside an engine with latency */

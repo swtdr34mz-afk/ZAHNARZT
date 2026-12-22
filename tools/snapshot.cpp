@@ -2,10 +2,34 @@
  * every control answers inside its own edge, right clicks change nothing, state goes out and in.
  *   FxShot out.png [scale] [program] [pro 0/1] */
 #include "FxEditor.h"
+/* switched off and on in the middle of a held chord - by the host's bypass, and by a host that just stops calling: no edge
+ * louder than what the effect does by itself */
+static int switching(int program)
+{
+    FxProcessor p; p.setPlayConfigDetails(2, 2, 48000, 512); p.prepareToPlay(48000, 512); p.setCurrentProgram(program);
+    juce::AudioBuffer<float> b(2, 512); juce::MidiBuffer m; double t = 0, calm = 0, edge = 0, level = 0; fx::Biquad h[4]; for (int k = 0; k < 4; k++) h[k].hp(8000, k & 1 ? 1.31 : 0.54, 48000);
+    const int late = p.getLatencySamples();
+    for (int k = 0; k < 420; k++) {
+        const int part = k % 60; const bool off = part >= 30, gap = late == 0 && k >= 240;
+        for (int i = 0; i < 512; i++, t += 6.283185307179586 / 48000) for (int c = 0; c < 2; c++) { double x = 0; for (double f : {130.81, 164.81, 196.0, 246.94}) for (int o = 1; o < 7; o++) x += std::sin(f * o * (c ? 1.001 : 0.999) * t + f * c * o) / o / o; b.setSample(c, i, (float)(0.09 * x * juce::jmin(1.0, t * 2))); }
+        if (gap && off) { if (part == 30) juce::Thread::sleep(260); }        /* (the input goes past it) */
+        else if (off && !gap) p.processBlockBypassed(b, m);
+        else p.processBlock(b, m);
+        double top = 0; for (int i = 0; i < 512; i++) { float x = b.getSample(0, i); level += x * x; for (auto &f : h) x = f(x); top = juce::jmax(top, (double)std::abs(x)); }
+        if (k < 30) continue;
+        const bool near = gap ? part < 6 : part % 30 < 6;       /* (a hard switch off by the host itself is the host's) */
+        if (gap && part >= 30 && part < 34) continue;
+        (near ? edge : calm) = juce::jmax(near ? edge : calm, top);
+    }
+    level = std::sqrt(level / (420 * 512)); const double e = 20 * std::log10(edge / level + 1e-9), q = 20 * std::log10(calm / level + 1e-9);
+    const bool ok = e < juce::jmax(-52.0, q + 4); std::printf("%sswitching: %.0f dB (the effect alone %.0f)\n", ok ? "" : "FAIL ", e, q);
+    return ok ? 0 : 1;
+}
 int main(int argc, char **argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     int bad = 0;
+    for (int k = 0; k < 4; k++) bad += switching(k);
     FxProcessor p;
     p.setPlayConfigDetails(2, 2, 48000, 512);
     p.prepareToPlay(48000, 512);

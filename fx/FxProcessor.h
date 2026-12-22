@@ -64,8 +64,9 @@ private:
     juce::AudioBuffer<float> spare;
     fx::Host host;
     juce::Array<int> keys;                  /* the MIDI keys held, the newest last */
-    float thru = 0;                         /* 0: the effect, 1: the delayed input (a short fade between them) */
-    float fade = 0.01f;
+    fx::Clock clock;
+    fx::Turn thru, wake;                    /* thru 0: the effect, 1: the delayed input (20 ms between them) */
+    double lastRun = 0;                     /* when audio last came by: some hosts simply stop calling what is switched off */
     int program = 0, maxBlock = 512, hit = -1;
     std::atomic<bool> wantReset{false};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxProcessor)
