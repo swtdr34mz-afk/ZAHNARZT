@@ -1,0 +1,10 @@
+# the engine's tests (no JUCE):  cmake -S tests -B build-tests && cmake --build build-tests && build-tests/engine_tests
+cmake_minimum_required(VERSION 3.22)
+project(FxTests CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+add_executable(engine_tests engine_tests.cpp plugin_tests.cpp ../plugin/Plugin.cpp)
+target_include_directories(engine_tests PRIVATE ../fx .)
