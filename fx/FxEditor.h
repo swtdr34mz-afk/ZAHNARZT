@@ -51,12 +51,14 @@ public:
     explicit FxWindow(FxEditor &);
     void paint(juce::Graphics &) override;
     bool hitTest(int, int) override;
-    void mouseDown(const juce::MouseEvent &e) override { send(e); }
-    void mouseDrag(const juce::MouseEvent &e) override { send(e); }
+    void mouseDown(const juce::MouseEvent &e) override { send(e, 0); }
+    void mouseDrag(const juce::MouseEvent &e) override { send(e, 1); }
+    void mouseUp(const juce::MouseEvent &e) override { send(e, 2); }
+    float lamp(int i) const { return pic->lamp(i); }
     bool tick(double now, bool force);
     void render(float pixels);
 private:
-    void send(const juce::MouseEvent &);
+    void send(const juce::MouseEvent &, int);
     juce::Path glass() const;
     FxEditor &ed;
     std::unique_ptr<FxDisplay> pic = fxMakeDisplay();
@@ -89,14 +91,17 @@ public:
 private:
     void timerCallback() override;
     void buildKnobs();
+    void extras();
     void askName();
     struct Look : juce::LookAndFeel_V4 { Look(); void drawCornerResizer(juce::Graphics &, int, int, bool, bool) override; };
-    struct Pill; struct PresetBar; struct Round;
+    struct Pill; struct PresetBar; struct Step; struct Bulbs;
     struct Help : swtd::HelpButton { using HelpButton::HelpButton; juce::Colour acc; void paint(juce::Graphics &) override; };
     struct Kofi : swtd::KofiButton { juce::Colour acc; void paint(juce::Graphics &) override; };
     Look look;
     FxWindow window;
     std::vector<std::unique_ptr<FxKnob>> knobs;
+    std::vector<std::unique_ptr<Step>> steps;
+    std::unique_ptr<Bulbs> bulbs;
     std::unique_ptr<Pill> pro;
     std::unique_ptr<PresetBar> presets;
     Help help{juce::String(fxSpec().slug)};

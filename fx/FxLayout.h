@@ -43,11 +43,12 @@ struct Layout {
                         k.x = col == 0 ? -e3 : col == 1 ? -in : col == 2 ? in : e3; k.y = i % 2 ? -1.25f : 1.55f; k.labelY = LY - KY; k.labelW = 1.75f;
                     }
                 } else if (s.lay == Lay::L5) {
-                    const float a = -M + l5w + G; const int cols = n > 4 ? 3 : 2;
-                    k.r = n > 4 ? SR : 0.70f;
+                    const float a = -M + l5w + G; const int cols = n > 6 ? 4 : n > 4 ? 3 : 2;
+                    k.r = n > 6 ? 0.46f : n > 4 ? SR : 0.70f;
                     const float x0 = a + ring(k.r), x1 = M - ring(k.r);
                     k.x = x0 + (x1 - x0) * (float)(i % cols) / (float)(cols - 1); k.y = i / cols ? (n > 4 ? -1.30f : -1.45f) : WT - ring(k.r) - (n > 4 ? 0.1f : 0.0f);
-                    k.labelY = n > 4 ? LY - KY : -1.20f; k.labelW = n > 4 ? 2.1f : 2.4f;
+                    k.labelY = n > 4 ? LY - KY : -1.20f;
+                    if (s.steps >= 0) { if (n <= 4) { k.r = 0.58f; k.labelY = -1.02f; k.x = i % 2 ? M - ring(k.r) : a + ring(k.r); } k.y = i / cols ? (n > 4 ? -0.35f : -0.42f) : WT - ring(k.r); } k.labelW = n > 6 ? 1.58f : n > 4 ? 2.1f : 2.4f;
                 } else {
                     const float x0 = s.lay == Lay::L4 && n <= 5 ? -bx : -e, x1 = s.lay == Lay::L2 && n <= 5 ? bx : e;
                     k.x = n > 1 ? x0 + (x1 - x0) * (float)i / (float)(n - 1) : 0;

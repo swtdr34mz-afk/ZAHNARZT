@@ -46,6 +46,9 @@ struct FxDisplay {
     virtual ~FxDisplay() = default;
     virtual bool advance(const fx::View &) = 0;                   /* false: nothing changed, no new picture needed */
     virtual void draw(const fx::View &, const fx::Layer &) = 0;
-    virtual void mouse(const juce::MouseEvent &, float, float) {}
+    /* the mouse on the glass, in the picture's units; edit(param, value 0..1, 0 begin / 1 move / 2 end) moves a parameter */
+    virtual void mouse(const juce::MouseEvent &, float, float, int) {}
+    virtual float lamp(int) const { return 0; }                   /* the bulbs round the glass (0..1) */
+    std::function<void(int, float, int)> edit;
 };
 std::unique_ptr<FxDisplay> fxMakeDisplay();

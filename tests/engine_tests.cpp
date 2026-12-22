@@ -66,7 +66,7 @@ int main()
           h.ppq = (double)at / 24000.0; e->process(t.L.data() + at, t.R.data() + at, 128, v.data(), h); }
       CHECK(finite(t, 60), "parameters thrown about: not finite");
       auto q = values(); Take z; z.L.assign(48000 * 6, 0); z.R = z.L; z = run(q, z, 48000, 128, e.get());
-      CHECK(rms(z.L, 48000 * 5) < -90 || std::string(s.slug) == "bandsalat", "still sounding five seconds after the input stopped (%.0f dB)", rms(z.L, 48000 * 5)); }
+      CHECK(rms(z.L, 48000 * 5) < -90, "still sounding five seconds after the input stopped (%.0f dB)", rms(z.L, 48000 * 5)); }
     /* MIX at zero: the input, delayed by the latency, bit for bit within rounding */
     for (int i = 0; i < np; i++) if (std::string(s.params[(size_t)i].id) == "mix") {
         auto v = values(); v[(size_t)i] = 0; auto e = fxMakeEngine(); e->prepare(48000, 256); auto in = drums(48000, 1), o = run(v, in, 48000, 256, e.get());

@@ -21,7 +21,7 @@ inline float clamp(float v, float a, float b) { return v < a ? a : v > b ? b : v
 inline float mix(float a, float b, float t) { return a + (b - a) * t; }
 
 /* ---------------------------------------------------------------------------- the description --- */
-enum class Unit { Pct, Db, Hz, Ms, Ratio, Semi, Choice, Plain };
+enum class Unit { Pct, Db, Hz, Ms, Ratio, Semi, Choice, Plain, Count };
 struct Param {
     const char *id, *name;              /* the id never changes after a release */
     float min, max, def;
@@ -46,6 +46,8 @@ struct Spec {
     const char *bigLabel;
     std::vector<int> easy, pro;         /* the small knobs, as shown normally and with PRO */
     std::vector<Preset> presets;        /* 0 = INIT (the defaults), then the SIGNATURE sounds */
+    int steps = -1;                     /* the first of sixteen switches shown as a row of step buttons (L5), -1: none */
+    bool bulbs = false;                 /* a ring of bulbs round the display (L3) */
 };
 
 inline void valueText(const Param &p, float v, char *t, size_t n)
@@ -54,11 +56,12 @@ inline void valueText(const Param &p, float v, char *t, size_t n)
     switch (p.unit) {
     case Unit::Pct: std::snprintf(t, n, "%.0f %%", (double)v * 100.0); break;
     case Unit::Db: std::snprintf(t, n, "%+.1f dB", (double)(std::fabs(v) < 0.05f ? 0.0f : v)); break;
-    case Unit::Hz: if (v >= 1000.0f) std::snprintf(t, n, "%.2f kHz", (double)v / 1000.0); else std::snprintf(t, n, "%.0f Hz", (double)v); break;
+    case Unit::Hz: if (v >= 1000.0f) std::snprintf(t, n, "%.2f kHz", (double)v / 1000.0); else std::snprintf(t, n, v < 10.0f ? "%.2f Hz" : "%.0f Hz", (double)v); break;
     case Unit::Ms: if (v >= 1000.0f) std::snprintf(t, n, "%.2f s", (double)v / 1000.0); else std::snprintf(t, n, v < 10.0f ? "%.2f ms" : "%.0f ms", (double)v); break;
     case Unit::Ratio: std::snprintf(t, n, "%.1f:1", (double)v); break;
     case Unit::Semi: std::snprintf(t, n, "%+.1f st", (double)v); break;
     case Unit::Choice: std::snprintf(t, n, "%s", p.names[(int)clamp(std::floor(v + 0.5f), p.min, p.max)]); break;
+    case Unit::Count: std::snprintf(t, n, "%.0f", (double)v); break;
     case Unit::Plain: std::snprintf(t, n, "%.2f", (double)v); break;
     }
 }
@@ -70,7 +73,8 @@ inline void presetValues(const Spec &s, int preset, float *out)
 }
 
 /* -------------------------------------------------------------------------------- the engine --- */
-struct Host { double bpm = 120.0, ppq = 0.0; bool playing = false; int note = -1; };   /* note: the last MIDI key still held */
+struct Host { double bpm = 120.0, ppq = 0.0; bool playing = false; int note = -1; int hitAt = -1; };
+/* note: the last MIDI key still held; hitAt: the sample of this block where a key was struck, -1: none */
 
 class Engine
 {

@@ -213,7 +213,16 @@ void FxKnob::mouseWheelMove(const juce::MouseEvent &, const juce::MouseWheelDeta
 }
 
 /* ============================================================================= the display === */
-FxWindow::FxWindow(FxEditor &e) : ed(e) { setTitle("Display"); }
+FxWindow::FxWindow(FxEditor &e) : ed(e)
+{
+    setTitle("Display");
+    pic->edit = [this](int i, float v, int what) {
+        auto *p = ed.proc.param(i);
+        if (what == 0) swtd::gestureBegin(p);
+        if (what < 2) p->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v));
+        else swtd::gestureEnd(p);
+    };
+}
 juce::Path FxWindow::glass() const
 {
     const auto r = getLocalBounds().toFloat();
@@ -226,7 +235,7 @@ juce::Path FxWindow::glass() const
     return p;
 }
 bool FxWindow::hitTest(int x, int y) { return glass().contains((float)x, (float)y); }
-void FxWindow::send(const juce::MouseEvent &e) { const float k = 100.0f / (float)juce::jmax(1, getHeight()); pic->mouse(e, e.position.x * k, e.position.y * k); }
+void FxWindow::send(const juce::MouseEvent &e, int what) { const float k = 100.0f / (float)juce::jmax(1, getHeight()); pic->mouse(e, e.position.x * k, e.position.y * k, what); }
 
 static fx::View viewOf(FxEditor &ed, double now, float dt)
 {
@@ -248,7 +257,7 @@ void FxWindow::render(float px)
     const int w = juce::jmax(8, juce::roundToInt((float)getWidth() * px)), h = juce::jmax(8, juce::roundToInt((float)getHeight() * px));
     const float k = (float)h / 100.0f, A = (float)w / k;
     frame = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
-    const auto acc = ed.accent, hi = acc.interpolatedWith(juce::Colours::white, 0.55f);
+    const auto acc = ed.accent, hi = acc.getHue() < 0.06f ? acc.interpolatedWith(juce::Colour(0xffffe2b0), 0.50f) : acc.interpolatedWith(juce::Colours::white, 0.55f);   /* (red goes to a warm white, not to pink) */
     {
         juce::Graphics g(frame);
         g.setGradientFill({juce::Colour(0xff050506), 0, 0, juce::Colour(0xff08080a).interpolatedWith(acc, 0.09f), 0, (float)h, false});
@@ -350,6 +359,45 @@ struct FxEditor::Pill : juce::Component {
     void mouseExit(const juce::MouseEvent &) override { over = false; repaint(); }
     void mouseUp(const juce::MouseEvent &e) override { if (contains(e.getPosition()) && !e.mods.isPopupMenu()) ed.setPro(!ed.proc.uiPro); }
 };
+/* one of the sixteen steps: a click switches it, dragging paints on over the others */
+struct FxEditor::Step : juce::Component {
+    FxEditor &ed; const int n; juce::RangedAudioParameter *prm; bool on = false, here = false, paintTo = false, held = false;
+    Step(FxEditor &e, int i) : ed(e), n(i), prm(e.proc.param(e.proc.spec.steps + i)) { setTitle("STEP " + juce::String(i + 1)); setRepaintsOnMouseActivity(false); }
+    juce::Rectangle<float> key() const { return getLocalBounds().toFloat().withSizeKeepingCentre((float)getWidth() * 0.62f, (float)getHeight() * 0.62f); }
+    bool hitTest(int x, int y) override { return key().contains((float)x, (float)y); }
+    void paint(juce::Graphics &g) override
+    {
+        const auto r = key(); const float c = r.getWidth() * 0.13f, b = on ? 1.0f : 0.0f;
+        if (on || here) for (int i = 5; i > 0; i--) { g.setColour((here ? juce::Colours::white : ed.accent).withAlpha(0.045f)); g.fillRoundedRectangle(r.expanded(r.getWidth() * 0.055f * (float)i), c + (float)i); }
+        g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(r.expanded(1.2f).translated(0, 0.8f), c);
+        const auto col = here ? ed.accent.interpolatedWith(juce::Colours::white, on ? 0.75f : 0.25f) : on ? ed.accent : ed.accent.withMultipliedBrightness(0.17f).withMultipliedSaturation(0.7f);
+        juce::ColourGradient f(col.interpolatedWith(juce::Colours::white, 0.12f * b), r.getCentreX(), r.getCentreY(), col.withMultipliedBrightness(0.78f), r.getX(), r.getY(), true); g.setGradientFill(f); g.fillRoundedRectangle(r, c);
+        g.setColour(juce::Colours::white.withAlpha(0.10f + 0.18f * b)); g.drawLine(r.getX() + c, r.getY() + 0.8f, r.getRight() - c, r.getY() + 0.8f, 0.9f);
+    }
+    void poll(int now) { const bool o = prm->getValue() > 0.5f, h = now == n; if (o != on || h != here) { on = o; here = h; repaint(); } }
+    void put(bool v) { if ((prm->getValue() > 0.5f) == v) return; swtd::gestureBegin(prm); prm->setValueNotifyingHost(v ? 1.0f : 0.0f); swtd::gestureEnd(prm); }
+    void mouseDown(const juce::MouseEvent &e) override { held = !swtd::MidiLearn::showMenu(*this, e, prm); if (held) { paintTo = prm->getValue() < 0.5f; put(paintTo); } }
+    void mouseDrag(const juce::MouseEvent &e) override { if (!held) return; const auto p = e.getEventRelativeTo(&ed).getPosition(); for (auto &s : ed.steps) if (s->getBounds().contains(p.x, s->getBounds().getCentreY())) s->put(paintTo); }
+};
+/* the bulbs of the merry-go-round, round the glass */
+struct FxEditor::Bulbs : juce::Component {
+    FxEditor &ed; static constexpr int N = 28; float v[N] = {};
+    explicit Bulbs(FxEditor &e) : ed(e) { setInterceptsMouseClicks(false, false); }
+    void poll() { bool any = false; for (int i = 0; i < N; i++) { const float x = ed.window.lamp(i); if (std::abs(x - v[i]) > 0.02f) { v[i] = x; any = true; } } if (any) repaint(); }
+    void paint(juce::Graphics &g) override
+    {
+        const float u = (float)getWidth() / 7.4f; const auto c = getLocalBounds().toFloat().getCentre();
+        for (int i = 0; i < N; i++) {
+            const float t = 2 * fx::PI * (float)i / N; const juce::Point<float> p(c.x + 3.25f * u * std::cos(t), c.y - 3.25f * u * std::sin(t));
+            const auto dot = [&](juce::Point<float> q, float r) { return juce::Rectangle<float>(2 * r * u, 2 * r * u).withCentre(q); };
+            g.setGradientFill({ed.accent.withAlpha(0.5f * v[i]), p, ed.accent.withAlpha(0.0f), p.translated(0.32f * u, 0), true}); g.fillEllipse(dot(p, 0.32f));
+            g.setColour(juce::Colour(0xff08080a)); g.fillEllipse(dot(p.translated(0, 0.02f * u), 0.115f)); g.setColour(juce::Colour(0xff3a3d42)); g.fillEllipse(dot(p, 0.10f));
+            const auto on = ed.accent.withMultipliedBrightness(0.25f).interpolatedWith(ed.accent.interpolatedWith(juce::Colours::white, 0.45f), v[i]);
+            g.setGradientFill({on.brighter(0.25f), p.translated(-0.02f * u, -0.03f * u), on.withMultipliedBrightness(0.6f), p.translated(0.08f * u, 0.08f * u), true}); g.fillEllipse(dot(p, 0.078f));
+            g.setColour(juce::Colours::white.withAlpha(0.55f)); g.fillEllipse(dot(p.translated(-0.028f * u, -0.03f * u), 0.014f));
+        }
+    }
+};
 /* < NAME >: the arrows step, the name opens the list */
 struct FxEditor::PresetBar : juce::Component {
     FxEditor &ed; int over = 0; juce::String shown;
@@ -428,7 +476,9 @@ FxEditor::FxEditor(FxProcessor &p)
 {
     setLookAndFeel(&look);
     setOpaque(true);
+    if (p.spec.bulbs) { bulbs = std::make_unique<Bulbs>(*this); addAndMakeVisible(*bulbs); }
     addAndMakeVisible(window);
+    if (p.spec.steps >= 0) for (int i = 0; i < 16; i++) { steps.push_back(std::make_unique<Step>(*this, i)); addAndMakeVisible(*steps.back()); }
     pro = std::make_unique<Pill>(*this);
     presets = std::make_unique<PresetBar>(*this);
     addAndMakeVisible(*pro);
@@ -441,6 +491,7 @@ FxEditor::FxEditor(FxProcessor &p)
     tips.setFinder([](juce::Component &c, juce::Point<int>) -> swtd::Found {
         if (auto *k = dynamic_cast<FxKnob *>(&c)) return {k->parameter(), k->label};
         if (dynamic_cast<FxWindow *>(&c)) return {nullptr, "DISPLAY"};
+        if (auto *k = dynamic_cast<Step *>(&c)) return {k->prm, "STEP"};
         if (dynamic_cast<PresetBar *>(&c)) return {nullptr, "PRESET"};
         if (dynamic_cast<Pill *>(&c)) return {nullptr, "PRO"};
         return {};
@@ -458,7 +509,7 @@ FxEditor::FxEditor(FxProcessor &p)
     refresh();
     startTimerHz(30);
 }
-FxEditor::~FxEditor() { stopTimer(); knobs.clear(); setLookAndFeel(nullptr); }
+FxEditor::~FxEditor() { stopTimer(); knobs.clear(); steps.clear(); setLookAndFeel(nullptr); }
 
 void FxEditor::buildKnobs()
 {
@@ -481,6 +532,7 @@ void FxEditor::refresh()
 {
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     for (auto &k : knobs) k->poll(now);
+    extras();
     presets->poll();
     window.tick(now, true);
 }
@@ -492,8 +544,15 @@ void FxEditor::timerCallback()
     idle = b == seen ? idle + 1 : 0;
     seen = b;
     for (auto &k : knobs) k->poll(now);
+    extras();
     presets->poll();
     window.tick(now, false);
+}
+void FxEditor::extras()
+{
+    /* (meter 127 of a plugin with steps: the step playing + 1) */
+    for (auto &s : steps) s->poll(idle > 6 ? -1 : (int)proc.engine->m[127].load() - 1);
+    if (bulbs) bulbs->poll();
 }
 void FxEditor::setScaleFactor(float s) { AudioProcessorEditor::setScaleFactor(s); swtd::fitToScreen(*this); }
 void FxEditor::resized()
@@ -505,6 +564,8 @@ void FxEditor::resized()
     window.setBounds(at(w.x, w.y, w.w - 0.10f, w.h - 0.10f).toNearestInt());
     const auto &ks = proc.uiPro ? grid.pro : grid.easy;
     for (size_t i = 0; i < knobs.size(); i++) knobs[i]->place(u, ks[i].x, ks[i].y, ks[i].labelW);
+    for (int i = 0; i < (int)steps.size(); i++) { const float a = -6.55f + 5.95f + 0.75f; steps[(size_t)i]->setBounds(at(a + 0.165f + (float)i * (6.55f - a - 0.33f) / 15, -2.36f, 0.395f, 0.62f).getSmallestIntegerContainer()); }
+    if (bulbs) bulbs->setBounds(at(w.x, w.y, 7.4f, 7.4f).toNearestInt());
     const float y = fx::Layout::HY;
     kofi.setBounds(at(6.55f - 0.145f, y, 0.30f, 0.30f).toNearestInt());
     help.setBounds(at(6.55f - 0.625f, y, 0.30f, 0.30f).toNearestInt());
