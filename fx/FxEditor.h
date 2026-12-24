@@ -7,6 +7,7 @@
 #include "FxLayout.h"
 #include "FxProcessor.h"
 #include "SwtdHelp.h"
+#include "SwtdPicture.h"
 
 struct FxPictures {                         /* decoded once, kept while the plugin is loaded (never in a static) */
     juce::Image panel, tag;
@@ -62,8 +63,8 @@ private:
     juce::Path glass() const;
     FxEditor &ed;
     std::unique_ptr<FxDisplay> pic = fxMakeDisplay();
-    juce::Image frame;
-    std::vector<unsigned char> mask;
+    juce::Image frame, pane;
+    std::vector<unsigned char> keep;
     double last = 0;
 };
 
@@ -109,6 +110,8 @@ private:
     swtd::Tips tips;
     swtd::ValueEntry values{this, tips};
     juce::Image bg;
+    swtd::Settle settle;
+    swtd::SoftWindow softWindow{*this};      /* Windows: drawn in software (SwtdPicture.h) */
     std::unique_ptr<juce::AlertWindow> dialog;
     std::unique_ptr<juce::FileChooser> chooser;
     unsigned seen = 0;
