@@ -21,6 +21,7 @@ class FxKnob : public juce::Component
 {
 public:
     FxKnob(FxEditor &, int param, juce::String label, float radius, float labelY);
+    ~FxKnob() override;
     void paint(juce::Graphics &) override;
     bool hitTest(int, int) override;
     void mouseDown(const juce::MouseEvent &) override;
@@ -115,6 +116,6 @@ private:
     std::unique_ptr<juce::AlertWindow> dialog;
     std::unique_ptr<juce::FileChooser> chooser;
     unsigned seen = 0;
-    bool ready = false;
+    bool ready = false, built = false;      /* built: the knobs that stand there now are PRO's */
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FxEditor)
 };

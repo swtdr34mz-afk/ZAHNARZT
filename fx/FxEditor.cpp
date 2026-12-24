@@ -94,6 +94,8 @@ FxPictures::FxPictures() : panel(res("panel_jpg")), tag(res("tag_png"))
 FxKnob::FxKnob(FxEditor &e, int p, juce::String l, float radius, float ly)
     : index(p), label(std::move(l)), ed(e), prm(e.proc.param(p)), R(radius), labelY(ly) { setTitle(label); setRepaintsOnMouseActivity(false); }
 
+FxKnob::~FxKnob() { swtd::gestureEnd(prm); }     /* (PRO pressed right after the wheel) */
+
 void FxKnob::place(float unit, float cx, float cy, float labelW)
 {
     u = unit;
@@ -538,7 +540,7 @@ FxEditor::~FxEditor() { stopTimer(); knobs.clear(); steps.clear(); setLookAndFee
 
 void FxEditor::buildKnobs()
 {
-    knobs.clear();
+    knobs.clear(); built = proc.uiPro;
     for (auto &k : proc.uiPro ? grid.pro : grid.easy) {
         const auto text = k.big ? juce::String::fromUTF8(proc.spec.bigLabel) : juce::String(proc.spec.params[(size_t)k.param].name).toUpperCase();
         knobs.push_back(std::make_unique<FxKnob>(*this, k.param, text, k.r, k.labelY));
@@ -555,6 +557,7 @@ void FxEditor::setPro(bool on)
 }
 void FxEditor::refresh()
 {
+    if (built != proc.uiPro) { setPro(proc.uiPro); return; }
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     for (auto &k : knobs) k->poll(now);
     extras();
@@ -564,6 +567,7 @@ void FxEditor::refresh()
 void FxEditor::timerCallback()
 {
     if (!isShowing()) return;
+    if (built != proc.uiPro) setPro(proc.uiPro);     /* (the host loaded another state while the window is open) */
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const unsigned b = proc.blocks;
     idle = b == seen ? idle + 1 : 0;
