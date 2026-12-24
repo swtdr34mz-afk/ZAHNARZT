@@ -14,28 +14,40 @@ const juce::Colour INK(0xffd9d8d2), DIM(0xff9b9b97), GREY(0xff9ea3a8);
 constexpr float NAME_H = 0.50f, CAP_H = 0.225f, BIGCAP_H = 0.245f, SUB_H = 0.195f;     /* letter heights, units */
 constexpr float SWEEP = 0.75f * fx::PI;                                                /* the knob: -135 .. +135 degrees */
 
-/* a soft blur, in place (three boxes); 4 bytes per pixel */
+/* a soft blur, in place (three boxes); 4 bytes per pixel. Whole rows at once: the display does this for every picture */
 void blur(juce::Image &im, int r)
 {
+    r = juce::jmin(r, 60);
     if (r < 1) return;
+    using u16 = juce::uint16;
     juce::Image::BitmapData d(im, juce::Image::BitmapData::readWrite);
-    const int w = d.width, h = d.height;
-    std::vector<unsigned char> tmp((size_t)juce::jmax(w, h) * 4);
-    auto run = [&](unsigned char *p, int n, int step) {
-        for (int c = 0; c < 4; c++) {
-            for (int i = 0; i < n; i++) tmp[(size_t)i] = p[i * step + c];
-            int s = 0; const int k = 2 * r + 1, half = k / 2;
-            for (int i = 0; i < juce::jmin(r, n); i++) s += tmp[(size_t)i];
-            for (int i = 0; i < n; i++) {
-                if (i + r < n) s += tmp[(size_t)(i + r)];
-                p[i * step + c] = (unsigned char)((s + half) / k);
-                if (i - r >= 0) s -= tmp[(size_t)(i - r)];
+    jassert(d.pixelStride == 4);
+    const int w = d.width, h = d.height, n4 = w * 4;
+    const unsigned k = (unsigned)(2 * r + 1), half = k / 2, inv = (65536u + k - 1) / k;          /* (x / k) */
+    std::vector<unsigned char> tmp((size_t)n4 * (size_t)h);
+    std::vector<u16> sum((size_t)n4);
+    const auto row = [&](int y) { return tmp.data() + (size_t)y * (size_t)n4; };
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < h; y++) {
+            auto *o = d.getLinePointer(y), *t = row(y);
+            unsigned s[4] = {};
+            for (int i = 0; i < juce::jmin(r, w); i++) for (int c = 0; c < 4; c++) s[c] += o[i * 4 + c];
+            for (int i = 0; i < w; i++) {
+                if (i + r < w) for (int c = 0; c < 4; c++) s[c] += o[(i + r) * 4 + c];
+                for (int c = 0; c < 4; c++) t[i * 4 + c] = (unsigned char)(((s[c] + half) * inv) >> 16);
+                if (i - r >= 0) for (int c = 0; c < 4; c++) s[c] -= o[(i - r) * 4 + c];
             }
         }
-    };
-    for (int pass = 0; pass < 3; pass++) {
-        for (int y = 0; y < h; y++) run(d.getLinePointer(y), w, d.pixelStride);
-        for (int x = 0; x < w; x++) run(d.getPixelPointer(x, 0), h, d.lineStride);
+        std::fill(sum.begin(), sum.end(), (u16)0);
+        auto *s = sum.data();
+        const auto add = [&](int y) { const auto *q = row(y); for (int x = 0; x < n4; x++) s[x] = (u16)(s[x] + q[x]); };
+        for (int y = 0; y < juce::jmin(r, h); y++) add(y);
+        for (int y = 0; y < h; y++) {
+            if (y + r < h) add(y + r);
+            auto *o = d.getLinePointer(y);
+            for (int x = 0; x < n4; x++) o[x] = (unsigned char)(((unsigned)(u16)(s[x] + half) * inv) >> 16);
+            if (y - r >= 0) { const auto *q = row(y - r); for (int x = 0; x < n4; x++) s[x] = (u16)(s[x] - q[x]); }
+        }
     }
 }
 juce::Image softImage(int w, int h) { return juce::Image(juce::Image::ARGB, juce::jmax(1, w), juce::jmax(1, h), true, juce::SoftwareImageType()); }
@@ -264,7 +276,7 @@ void FxWindow::render(float px)
         g.fillAll();
     }
     const int Q = 4, gw = w / Q + 2, gh = h / Q + 2;
-    std::vector<float> glow((size_t)(gw * gh * 3), 0.0f);
+    std::vector<float> glow((size_t)(gw * gh * 4), 0.0f);      /* (in the pixels' own order of bytes) */
     fx::Layer layer = [&](std::function<void(fx::Canvas &)> f, float amount) {
         {
             juce::Graphics g(frame);
@@ -285,61 +297,74 @@ void FxWindow::render(float px)
         auto wide = small.createCopy();
         blur(wide, juce::jmax(1, juce::roundToInt(7.0f * s)));
         const juce::Image::BitmapData a(small, juce::Image::BitmapData::readOnly), b(wide, juce::Image::BitmapData::readOnly);
-        for (int y = 0; y < gh; y++)
-            for (int x = 0; x < gw; x++) {
-                const auto *p = (const juce::PixelARGB *)a.getPixelPointer(x, y), *q = (const juce::PixelARGB *)b.getPixelPointer(x, y);
-                float *o = &glow[(size_t)((y * gw + x) * 3)];
-                const float in[] = {(float)p->getRed() * 0.55f + (float)q->getRed() * 0.3f, (float)p->getGreen() * 0.55f + (float)q->getGreen() * 0.3f, (float)p->getBlue() * 0.55f + (float)q->getBlue() * 0.3f};
-                for (int j = 0; j < 3; j++) o[j] = 1 - (1 - o[j]) * (1 - juce::jmin(1.0f, in[j] * amount / 255.0f));
-            }
+        const float part = amount / 255.0f;
+        for (int y = 0; y < gh; y++) {
+            const auto *p = a.getLinePointer(y), *q = b.getLinePointer(y);
+            float *o = &glow[(size_t)(y * gw * 4)];
+            for (int i = 0; i < gw * 4; i++) o[i] = 1 - (1 - o[i]) * (1 - juce::jmin(1.0f, ((float)p[i] * 0.55f + (float)q[i] * 0.3f) * part));
+        }
     };
     pic->draw(viewOf(ed, last, 0), layer);
-    /* the tube: its lines and the darker corners, worked out once per size */
-    if (mask.size() != (size_t)(w * h)) {
-        mask.resize((size_t)(w * h));
-        const float pitch = juce::jmax(2.0f, 0.95f * k);
+    /* what lies over it, worked out once per size: the tube's lines and darker corners, the pane (a lamp far off to the
+     * left, soft; the frame's shadow along the top) and the glass's outline. keep: how much of the picture is left; pane: what
+     * is added */
+    if (keep.size() != (size_t)(w * h * 4)) {
+        keep.assign((size_t)(w * h * 4), 0);
+        const float W = (float)getWidth(), H = (float)getHeight(), pitch = juce::jmax(2.0f, 0.95f * k);
+        const auto p = glass();
+        const auto fit = juce::AffineTransform::scale((float)w / W, (float)h / H);
+        auto shape = softImage(w, h);
+        pane = softImage(w, h);
+        { juce::Graphics g(shape); g.addTransform(fit); g.setColour(juce::Colours::white); g.fillPath(p); }
+        {
+            juce::Graphics g(pane);
+            g.addTransform(fit);
+            juce::ColourGradient l(juce::Colours::white.withAlpha(0.055f), W * 0.10f, -H * 0.15f, juce::Colours::transparentWhite, W * 0.45f, H * 0.75f, false);
+            g.setGradientFill(l);
+            g.fillAll();
+            g.setGradientFill({juce::Colours::black.withAlpha(0.5f), 0, 0, juce::Colours::transparentBlack, 0, H * 0.06f, false});
+            g.fillAll();
+            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.strokePath(p, juce::PathStrokeType(H * 0.012f));
+        }
+        juce::Image::BitmapData sh(shape, juce::Image::BitmapData::readOnly), pn(pane, juce::Image::BitmapData::readWrite);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
                 const float dx = ((float)x / (float)w - 0.5f) * 1.7f, dy = ((float)y / (float)h - 0.5f) * 1.7f;
-                const float v = 1 - 0.38f * juce::jlimit(0.0f, 1.0f, std::sqrt(dx * dx + dy * dy) - 0.45f);
-                mask[(size_t)(y * w + x)] = (unsigned char)(255.0f * v * (pitch >= 2.5f ? 0.92f + 0.08f * std::cos((float)y / pitch * 2 * fx::PI) : 0.95f));
+                const float v = (1 - 0.38f * juce::jlimit(0.0f, 1.0f, std::sqrt(dx * dx + dy * dy) - 0.45f)) * (pitch >= 2.5f ? 0.92f + 0.08f * std::cos((float)y / pitch * 2 * fx::PI) : 0.95f);
+                const auto *in = (const juce::PixelARGB *)sh.getPixelPointer(x, y);
+                auto *o = (juce::PixelARGB *)pn.getPixelPointer(x, y);
+                const float cov = (float)in->getAlpha() / 255.0f, left = v * cov * (255.0f - (float)o->getAlpha());
+                const auto t = [cov](juce::uint8 b) { return (juce::uint8)((float)b * cov + 0.5f); };
+                const auto rest = (juce::uint8)(left + 0.5f);
+                ((juce::PixelARGB *)&keep[(size_t)((y * w + x) * 4)])->setARGB(in->getAlpha(), rest, rest, rest);
+                o->setARGB(0, t(o->getRed()), t(o->getGreen()), t(o->getBlue()));
             }
     }
-    juce::Image::BitmapData d(frame, juce::Image::BitmapData::readWrite);
+    /* the glow enlarged and laid over the picture, then the tube and the pane */
+    juce::Image::BitmapData d(frame, juce::Image::BitmapData::readWrite), pn(pane, juce::Image::BitmapData::readOnly);
+    std::vector<float> line((size_t)(gw * 4)), wide((size_t)(w * 4 + 16));
+    float *const l = line.data(), *const o = wide.data();
     for (int y = 0; y < h; y++) {
         const float gy = juce::jmax(0.0f, ((float)y + 0.5f) / Q - 0.5f); const int y0 = (int)gy; const float fy = gy - (float)y0;
-        const float *r0 = &glow[(size_t)(y0 * gw * 3)], *r1 = r0 + gw * 3;
-        auto *p = (juce::PixelARGB *)d.getLinePointer(y);
-        const unsigned char *mk = &mask[(size_t)(y * w)];
-        for (int x = 0; x < w; x++) {
-            const float gx = juce::jmax(0.0f, ((float)x + 0.5f) / Q - 0.5f); const int x0 = (int)gx * 3; const float fx_ = gx - (float)(x0 / 3);
-            const float m = (float)mk[x] * (1.0f / 255.0f);
-            float o[3]; const float in[] = {(float)p[x].getRed(), (float)p[x].getGreen(), (float)p[x].getBlue()};
-            for (int j = 0; j < 3; j++) {
-                const float a = r0[x0 + j] + (r0[x0 + 3 + j] - r0[x0 + j]) * fx_, b = r1[x0 + j] + (r1[x0 + 3 + j] - r1[x0 + j]) * fx_;
-                o[j] = (255.0f - (255.0f - in[j]) * (1.0f - (a + (b - a) * fy))) * m;
-            }
-            p[x].setARGB(255, (juce::uint8)o[0], (juce::uint8)o[1], (juce::uint8)o[2]);
+        const float *r0 = &glow[(size_t)(y0 * gw * 4)], *r1 = r0 + gw * 4;
+        for (int i = 0; i < gw * 4; i++) l[i] = r0[i] + (r1[i] - r0[i]) * fy;
+        for (int x = 0; x < 2; x++) for (int j = 0; j < 4; j++) o[x * 4 + j] = l[j];
+        for (int x0 = 0, x = 2; x < w; x0++, x += Q) {          /* (every cell of the glow is Q = 4 pixels wide) */
+            const float *q = l + x0 * 4;
+            float *t = o + x * 4;
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) t[i * 4 + j] = q[j] + (q[4 + j] - q[j]) * (0.125f + 0.25f * (float)i);
         }
+        auto *p = d.getLinePointer(y);
+        const unsigned char *m = &keep[(size_t)(y * w * 4)], *add = pn.getLinePointer(y);
+        for (int i = 0; i < w * 4; i++) p[i] = (unsigned char)(int)((255.0f - (float)(255 - p[i]) * (1.0f - o[i])) * (float)m[i] * (1.0f / 255.0f) + (float)add[i]);
     }
 }
 void FxWindow::paint(juce::Graphics &g)
 {
     if (!frame.isValid()) render(juce::jmin(1.6f, pixelScale(g)));
-    juce::Graphics::ScopedSaveState s(g);
-    const auto p = glass();
-    g.reduceClipRegion(p);
     g.setImageResamplingQuality(juce::Graphics::mediumResamplingQuality);
     g.drawImage(frame, getLocalBounds().toFloat());
-    /* the pane: a lamp far off to the left, soft; the frame's shadow along the top */
-    const float w = (float)getWidth(), h = (float)getHeight();
-    juce::ColourGradient l(juce::Colours::white.withAlpha(0.055f), w * 0.10f, -h * 0.15f, juce::Colours::transparentWhite, w * 0.45f, h * 0.75f, false);
-    g.setGradientFill(l);
-    g.fillAll();
-    g.setGradientFill({juce::Colours::black.withAlpha(0.5f), 0, 0, juce::Colours::transparentBlack, 0, h * 0.06f, false});
-    g.fillAll();
-    g.setColour(juce::Colours::black.withAlpha(0.65f));
-    g.strokePath(p, juce::PathStrokeType(h * 0.012f));
 }
 
 /* ========================================================================== the small parts === */
@@ -580,7 +605,7 @@ void FxEditor::paint(juce::Graphics &g)
 {
     const float px = pixelScale(g);
     const int w = juce::roundToInt((float)getWidth() * px), h = juce::roundToInt((float)getHeight() * px);
-    if (bg.getWidth() != w || bg.getHeight() != h) {
+    if (settle.due(bg.isNull(), (float)bg.getWidth(), (float)w, [this] { repaint(); })) {      /* (while the window is resized only stretched) */
         bg = juce::Image(juce::Image::RGB, juce::jmax(1, w), juce::jmax(1, h), true, juce::SoftwareImageType());
         juce::Graphics b(bg);
         const float u = (float)w / 15.0f;
