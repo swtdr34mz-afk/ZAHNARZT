@@ -99,6 +99,36 @@ private:
     bool rolling = false; double said = 0;
 };
 
+/* the song stands still: as long as something is heard the steps run on, so one can play through them live. After a bar of
+ * silence (at least two seconds) they rest too, and the first sound begins the pattern again - on its first step, to the sample */
+class Rest
+{
+public:
+    void reset() { resting = true; quiet = 0; }
+    /* how many of the n samples to process in one go (while resting: only up to the first sound) */
+    int before(Host &h, const float *L, const float *R, int n)
+    {
+        if (h.playing) { resting = false; quiet = 0; return n; }
+        int i = 0; while (i < n && std::fabs(L[i]) < soft && std::fabs(R[i]) < soft) i++;
+        heard = i < n;
+        if (!resting || !heard) return n;
+        if (i > 0) { heard = false; return i; }
+        resting = false; quiet = 0; h.ppq = 4096;                       /* (a first step of every pattern, and never the place it rested at) */
+        return n;
+    }
+    void after(Host &h, const float *L, const float *R, int n, double sr)           /* L, R: what came out; h.ppq has moved on */
+    {
+        if (h.playing) return;
+        for (int i = 0; i < n && !heard; i++) heard = std::fabs(L[i]) >= soft || std::fabs(R[i]) >= soft;
+        quiet = heard ? 0 : quiet + n;
+        if (quiet > sr * std::max(2.0, 240.0 / h.bpm)) resting = true;
+        if (resting) h.ppq = 0;
+    }
+private:
+    static constexpr float soft = 0.001f;                               /* -60 dB: the hiss of an input is silence */
+    bool resting = true, heard = false; double quiet = 0;
+};
+
 class Engine
 {
 public:
@@ -110,6 +140,8 @@ public:
     virtual void process(float *L, float *R, int n, const float *p, const Host &h) = 0;
     /* the emergency ceiling: only a limiter that keeps its own word may ask for another one */
     virtual float top() const { return 0.966f; }
+    /* seconds it goes on after the input (infinite while it holds something): hosts may switch an effect off after that */
+    virtual double tail() const { return 1; }
     /* what the display shows (written by the audio thread) */
     std::array<std::atomic<float>, 128> m{};
 };

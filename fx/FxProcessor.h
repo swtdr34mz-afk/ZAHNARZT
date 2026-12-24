@@ -22,7 +22,7 @@ public:
     const juce::String getName() const override { return spec.file; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return engine->tail(); }
 
     int getNumPrograms() override { return programCount(); }
     int programCount() const { return (int)spec.presets.size() + (int)user.size(); }
@@ -36,6 +36,7 @@ public:
     static juce::File presetFolder();
     void loadUserPresets();
     bool writePreset(const juce::String &name);
+    double beat() const { return host.ppq; }        /* (for the tests) */
     bool edited() const;                    /* the knobs no longer stand where the program put them */
 
     juce::RangedAudioParameter *param(int i) const { return params[(size_t)i]; }
@@ -63,8 +64,12 @@ private:
     fx::Delay dry[2];
     juce::AudioBuffer<float> spare;
     fx::Host host;
-    juce::Array<int> keys;                  /* the MIDI keys held, the newest last */
-    fx::Clock clock;
+    struct Keys {                           /* the MIDI keys held, the newest last (a fixed list: juce::Array gives memory back when it shrinks) */
+        int n = 0, k[32] = {};
+        void drop(int note) { int m = 0; for (int i = 0; i < n; i++) if (k[i] != note) k[m++] = k[i]; n = m; }
+        void add(int note) { drop(note); if (n < 32) k[n++] = note; }
+    } keys;
+    fx::Clock clock; fx::Rest rest;
     fx::Turn thru, wake;                    /* thru 0: the effect, 1: the delayed input (20 ms between them) */
     bool wakeDry = false, wasBypassed = false;
     double lastRun = 0;                     /* when audio last came by: some hosts simply stop calling what is switched off */
