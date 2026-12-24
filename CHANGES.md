@@ -1,6 +1,8 @@
 # Changes
 
 ## Unreleased
+
+## 1.2
 - The effect tells your DAW how long it rings on, so nothing is cut off when the track goes quiet <!-- no-announce -->
 - A project loaded while the window is open always shows the right knobs, with PRO or without <!-- no-announce -->
 - PRO pressed right after a turn of the mouse wheel no longer leaves the automation hanging <!-- no-announce -->
